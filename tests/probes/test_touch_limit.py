@@ -353,20 +353,30 @@ def test_refused_attempt_does_not_lift_on_an_old_result(
     assert axis.z == before[0]
 
 
+@pytest.mark.parametrize("with_model", [True, False])
 def test_single_touch_makes_one_contact_and_keeps_nothing(
     mocker: MockerFixture,
     start_touch: Mock,
     mcu: Mcu,
     toolhead: Toolhead,
     config: Configuration,
+    with_model: bool,
 ) -> None:
     axis = FakeZ(mocker, mcu, toolhead, z=3.0, homed=True)
     mode = make_axis_mode(mcu, toolhead, config, axis)
     macro = TouchProbeMacro(mode, toolhead, max_samples=10)
     single = MockParams()
-    single.params = {"SINGLE": "1"}
+    single.params = {"SINGLE": "1", "THRESHOLD": "700"}
+    calibrated = mode.get_model() if with_model else None
+    if not with_model:
+        mode._loaded_model = None  # pyright: ignore[reportPrivateUsage]
     macro.run(single)
     start_touch.assert_called_once()
+    assert start_touch.call_args.args[1] == 700
+    assert start_touch.call_args.kwargs["max_duration"] is not None
+    assert mode.has_model() == with_model
+    if with_model:
+        assert mode.get_model() is calibrated
     assert mode.last_z_result is None
     assert macro.last_trigger_position is None
     assert axis.z == 2.0

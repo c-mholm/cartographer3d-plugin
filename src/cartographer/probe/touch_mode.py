@@ -10,6 +10,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 from typing_extensions import override
 
+from cartographer.interfaces.configuration import (
+    TouchModelConfiguration,
+)
 from cartographer.interfaces.printer import (
     Endstop,
     HomingState,
@@ -25,7 +28,6 @@ if TYPE_CHECKING:
 
     from cartographer.interfaces.configuration import (
         Configuration,
-        TouchModelConfiguration,
     )
     from cartographer.interfaces.printer import MacroParams, Sample
 
@@ -276,12 +278,23 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         self.last_z_result = self._run_probe(max_samples=max_samples, gcmd=gcmd)
         return self.last_z_result
 
-    def perform_single_touch(self, *, gcmd: MacroParams) -> float:
-        """Touch exactly once, with every check of a normal touch, and keep no result."""
+    def perform_single_touch(self, threshold: int, *, gcmd: MacroParams) -> float:
+        """
+        Touch exactly once, with every check of a normal touch, and keep no result.
+
+        Uses its own model, so it works before the first touch calibration.
+        """
         if not self._toolhead.is_homed("z"):
             msg = "Z axis must be homed before probing"
             raise RuntimeError(msg)
-        return self._perform_single_probe(gcmd=gcmd)
+        previous = self._loaded_model
+        self._loaded_model = self._create_model(
+            TouchModelConfiguration(name="single", speed=2.0, z_offset=0, threshold=threshold)
+        )
+        try:
+            return self._perform_single_probe(gcmd=gcmd)
+        finally:
+            self._loaded_model = previous
 
     def _run_probe(self, max_samples: int | None = None, *, gcmd: MacroParams) -> float:
         model = self.get_model()

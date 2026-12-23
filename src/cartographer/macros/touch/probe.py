@@ -29,11 +29,12 @@ class TouchProbeMacroParams:
     )
     single: int = param(
         "Set to 1 to touch exactly once and report it, without looking for agreement."
-        " For testing new firmware or hardware.",
+        " For testing new firmware or hardware, needs no touch calibration.",
         default=0,
         min=0,
         max=1,
     )
+    threshold: int = param("Threshold, only used with SINGLE=1", default=500, min=100, max=10000)
 
 
 @final
@@ -51,7 +52,7 @@ class TouchProbeMacro(Macro):
     def run(self, params: MacroParams) -> None:
         p = parse(TouchProbeMacroParams, params, max_samples=self._max_samples)
         if p.single:
-            trigger_pos = self._probe.perform_single_touch(gcmd=params)
+            trigger_pos = self._probe.perform_single_touch(p.threshold, gcmd=params)
             logger.info("Single touch: contact at z=%.6f. Nothing was saved.", trigger_pos)
             return
         trigger_pos = self._probe.perform_probe(max_samples=p.max_samples, gcmd=params)
