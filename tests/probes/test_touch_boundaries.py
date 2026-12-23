@@ -49,6 +49,7 @@ def make_config(
         retract_distance=2.0,
         models={},
         sample_range=0.010,
+        max_overtravel=0.5,
     )
 
 

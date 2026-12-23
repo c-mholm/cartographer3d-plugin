@@ -55,6 +55,8 @@ class TouchAccuracyMacro(Macro):
         self._toolhead.move(z=position.z + p.sample_retract_dist, speed=p.lift_speed)
         measurements: list[float] = []
         while len(measurements) < p.samples:
+            if self._toolhead.is_homed("z"):
+                self._probe.lower_to_touch_height()
             trigger_pos = self._probe.perform_probe(gcmd=params)
             measurements.append(trigger_pos)
             pos = self._toolhead.get_position()

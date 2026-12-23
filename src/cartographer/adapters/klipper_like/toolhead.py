@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
 from abc import ABC
 from typing import TYPE_CHECKING, Callable, cast, final
 
@@ -94,6 +95,13 @@ class KlipperLikeToolhead(Toolhead, ABC):
     @override
     def move(self, *, x: float | None = None, y: float | None = None, z: float | None = None, speed: float) -> None:
         self.toolhead.manual_move([x, y, z], speed=speed)
+
+    @override
+    def get_z_limits(self) -> tuple[float, float]:
+        kinematics = self.toolhead.get_kinematics()
+        velocity = float(getattr(kinematics, "max_z_velocity", math.inf))
+        accel = float(getattr(kinematics, "max_z_accel", math.inf))
+        return velocity, accel
 
     @override
     def is_homed(self, axis: HomingAxis) -> bool:

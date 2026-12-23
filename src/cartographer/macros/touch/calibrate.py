@@ -26,10 +26,10 @@ from cartographer.probe.touch_mode import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from cartographer.interfaces.multiprocessing import TaskExecutor
-    from cartographer.interfaces.printer import Toolhead
+    from cartographer.interfaces.printer import Sample, Toolhead
     from cartographer.probe.probe import Probe
 
 
@@ -264,12 +264,14 @@ class TouchCalibrateMacro(Macro):
         toolhead: Toolhead,
         config: Configuration,
         task_executor: TaskExecutor,
+        scan_distance_fn: Callable[[Sample], float | None] | None = None,
     ) -> None:
         self._probe = probe
         self._mcu = mcu
         self._toolhead = toolhead
         self._config = config
         self._task_executor = task_executor
+        self._scan_distance_fn = scan_distance_fn
 
     @override
     def run(self, params: MacroParams) -> None:
@@ -340,6 +342,7 @@ class TouchCalibrateMacro(Macro):
             effective_config,
             threshold=p.threshold_start,
             speed=p.speed,
+            scan_distance_fn=self._scan_distance_fn,
         )
 
         screener = ThresholdScreener(calibration_mode, p.samples)
@@ -561,6 +564,7 @@ class CalibrationTouchMode(TouchMode):
         *,
         threshold: int,
         speed: float,
+        scan_distance_fn: Callable[[Sample], float | None] | None = None,
     ) -> None:
         model = TouchModelConfiguration(
             name="calibration",
@@ -574,6 +578,7 @@ class CalibrationTouchMode(TouchMode):
             mcu,
             toolhead,
             replace(config, models={"calibration": model}),
+            scan_distance_fn=scan_distance_fn,
         )
         self.load_model("calibration")
 

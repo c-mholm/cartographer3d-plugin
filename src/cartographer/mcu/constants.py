@@ -37,6 +37,7 @@ class CartographerConstants:
     clock_frequency: float = 1.0
     touch_version: int = 1
     touch_conv_ticks: int | None = None
+    touch_guard: bool = False
 
     minimum_adc_count: int = 0
     minimum_count: int = 0
@@ -59,6 +60,7 @@ class CartographerConstants:
         self._inverse_adc_max = 1.0 / int(constants["ADC_MAX"])
         self._adc_smooth_count = int(constants["CARTOGRAPHER_ADC_SMOOTH_COUNT"])
         self.touch_version = int(constants.get("CARTOGRAPHER_TOUCH_VERSION", 1))
+        self.touch_guard = bool(constants.get("CARTOGRAPHER_TOUCH_GUARD", 0))
         conv_ticks = constants.get("CARTOGRAPHER_TOUCH_CONV_TICKS")
         self.touch_conv_ticks = int(conv_ticks) if conv_ticks is not None else None
         logger.debug("Received constants: %s", constants)
@@ -114,4 +116,5 @@ class CartographerConstants:
             "minimum_count": self.minimum_count,
             "touch_version": self.touch_version,
             "touch_conv_ticks": self.touch_conv_ticks,
+            "touch_guard": self.touch_guard,
         }

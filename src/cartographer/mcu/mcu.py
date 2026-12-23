@@ -15,6 +15,7 @@ from cartographer.mcu.commands import (
     CartographerCommands,
     HomeCommand,
     ThresholdCommand,
+    TouchGuardCommand,
     TriggerMethod,
 )
 from cartographer.mcu.constants import (
@@ -39,6 +40,20 @@ if TYPE_CHECKING:
     from cartographer.stream import Session
 
 logger = logging.getLogger(__name__)
+
+
+# Fault codes reported by the touch firmware (cartographer_touch.h)
+TOUCH_FAULTS = {
+    1: "Touch sensor fault during probe (LDC1612 error or lost conversions)",
+    2: "Touch aborted by the firmware time limit: no contact detected in time",
+    3: "Touch aborted: signal too noisy to detect contact",
+    4: "Touch aborted: possible contact was never confirmed",
+    5: "Touch aborted: firmware did not receive a valid time limit",
+}
+# Longest touch window accepted by the firmware, with room for scheduling delay
+MAX_TOUCH_DURATION = 8.0
+# Set in cartographer_data by touch v2 firmware when the LDC1612 flagged an error
+INVALID_DATA_FLAG = 0x80000000
 
 
 class _RawData(TypedDict):
@@ -122,7 +137,10 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
         self._constants.initialize()
         if self._commands is None:
             self._commands = CartographerCommands(self._platform, home_queue=self.dispatch.get_command_queue())
-        self._commands.initialize(supports_touch_result=self._constants.touch_version >= 2)
+        self._commands.initialize(
+            supports_touch_result=self._constants.touch_version >= 2,
+            supports_touch_guard=self._constants.touch_guard,
+        )
         self._platform.register_data_response(self._handle_data, self._DATA_MSG_FORMAT, self._DATA_MSG_NAME)
         self._sensor_ready = False
         logger.info("Initialized %s MCU", self.get_mcu_version() or "unknown")
@@ -139,6 +157,10 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
         if self._constants is not None:
             return self._constants.touch_version
         return 1
+
+    @override
+    def requires_touch_limit(self) -> bool:
+        return self.get_touch_version() >= 2
 
     @override
     def get_last_touch_info(self) -> TouchSampleInfo | None:
@@ -165,24 +187,48 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
         return completion
 
     @override
-    def start_homing_touch(self, print_time: float, threshold: int) -> ReactorCompletion:
+    def start_homing_touch(
+        self, print_time: float, threshold: int, *, max_duration: float | None = None
+    ) -> ReactorCompletion:
         self._ensure_sensor_ready()
+        guard = self._create_touch_guard(print_time, max_duration)
 
         self._homing_method = TriggerMethod.TOUCH
         self._homing_start_time = print_time
         self._last_touch_info = None
         completion = self.dispatch.start(print_time)
 
-        self.commands.send_home(
-            HomeCommand(
-                trsync_oid=self.dispatch.get_oid(),
-                trigger_reason=MCU_trsync.REASON_ENDSTOP_HIT,
-                trigger_invert=0,
-                threshold=threshold,
-                trigger_method=TriggerMethod.TOUCH,
+        try:
+            if guard is not None:
+                self.commands.send_touch_guard(guard)
+            self.commands.send_home(
+                HomeCommand(
+                    trsync_oid=self.dispatch.get_oid(),
+                    trigger_reason=MCU_trsync.REASON_ENDSTOP_HIT,
+                    trigger_invert=0,
+                    threshold=threshold,
+                    trigger_method=TriggerMethod.TOUCH,
+                )
             )
-        )
+        except Exception:
+            self._homing_method = None
+            _ = self.dispatch.stop()
+            raise
         return completion
+
+    def _create_touch_guard(self, print_time: float, max_duration: float | None) -> TouchGuardCommand | None:
+        if not self.requires_touch_limit():
+            return None
+        if not self.constants.touch_guard:
+            msg = "Touch refused: this firmware has no travel time limit (CARTOGRAPHER_TOUCH_GUARD)"
+            raise RuntimeError(msg)
+        if max_duration is None or not 0.0 < max_duration <= MAX_TOUCH_DURATION:
+            msg = f"Touch refused: invalid travel time limit ({max_duration})"
+            raise RuntimeError(msg)
+        return TouchGuardCommand(
+            start_clock=self._platform.print_time_to_clock(print_time) & 0xFFFFFFFF,
+            end_clock=self._platform.print_time_to_clock(print_time + max_duration) & 0xFFFFFFFF,
+        )
 
     @override
     def stop_homing(self, home_end_time: float) -> float:
@@ -210,14 +256,18 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
                 slope=touch_result["slope"],
             )
 
+        if touch_result is not None and touch_result["fault"]:
+            msg = TOUCH_FAULTS.get(touch_result["fault"], f"Unknown touch fault {touch_result['fault']}")
+            raise RuntimeError(msg)
+
         if result != MCU_trsync.REASON_ENDSTOP_HIT:
-            if touch_result is not None and touch_result["fault"]:
-                msg = "Touch sensor fault during probe (LDC1612 error or lost conversions)"
-                raise RuntimeError(msg)
             return 0.0
 
-        if touch_result is None or not touch_result["triggered"]:
+        if touch_result is None:
             return home_end_time
+        if not touch_result["triggered"]:
+            msg = "Touch stopped, but the firmware did not detect contact"
+            raise RuntimeError(msg)
 
         return self._compute_onset_time(
             touch_result=touch_result,
@@ -240,13 +290,8 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
         fire_clock64 = self._platform.clock32_to_clock64(touch_result["fire_clock"])
         fire_time = self._platform.clock_to_print_time(fire_clock64)
         if not math.isfinite(fire_time) or fire_time <= start_time or fire_time > home_end_time + 0.05:
-            logger.warning(
-                "Touch fire_time %.6f outside move window [%.6f, %.6f]; using halt time",
-                fire_time,
-                start_time,
-                home_end_time,
-            )
-            return home_end_time
+            msg = f"Touch fire time {fire_time:.6f} is outside the move [{start_time:.6f}, {home_end_time:.6f}]"
+            raise RuntimeError(msg)
 
         backdate_s = 0.0
         conv_ticks = self.constants.touch_conv_ticks
@@ -261,6 +306,20 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
     @override
     def start_session(self, start_condition: Callable[[Sample], bool] | None = None) -> Session[Sample]:
         return self._stream.start_session(start_condition)
+
+    @override
+    def collect_samples(self, min_time: float, count: int, *, timeout: float) -> list[Sample]:
+        with self._stream.start_session(lambda sample: sample.time >= min_time) as session:
+            done = self._scheduler.wait_until(
+                lambda: self._platform.is_disconnected() or len(session.get_items()) >= count,
+                timeout=timeout,
+                poll_interval=0.01,
+            )
+            samples = session.get_items()[:count]
+        if not done or len(samples) < count:
+            msg = f"No valid Cartographer samples within {timeout:g} s"
+            raise RuntimeError(msg)
+        return samples
 
     @override
     def register_callback(self, callback: Callable[[Sample], None]) -> None:
@@ -321,6 +380,8 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
     def _handle_disconnect(self) -> None:
         logger.warning("Cartographer MCU disconnected")
         self._sensor_ready = False
+        self._homing_method = None
+        self._last_touch_info = None
         self._stream.abort_all_sessions(McuDisconnectedError())
 
     def _handle_data(self, data: _RawData) -> None:
@@ -336,6 +397,10 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
         data : _RawData
             Raw data from the MCU.
         """
+        if self._constants is not None and self._constants.touch_guard and data["data"] & INVALID_DATA_FLAG:
+            # Keep the shorted-coil check, but never use a flagged conversion as a measurement
+            self._validate_data({**data, "data": data["data"] & ~INVALID_DATA_FLAG})
+            return
         self._validate_data(data)
         self._async_processor.queue_item(data)
 

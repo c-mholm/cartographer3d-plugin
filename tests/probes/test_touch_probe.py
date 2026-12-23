@@ -277,7 +277,7 @@ def test_decel_ramp_trigger_rejected_above_raw_floor(
 def test_scan_relative_z_bound_passed_as_min_z(
     mocker: MockerFixture, mcu: Mcu, toolhead: Toolhead, config: Configuration, params: MacroParams
 ) -> None:
-    """In-range fresh scan sample tightens probing target Z to max(z_min, cur_z - (scan_dist + 2.0))."""
+    """In-range fresh scan sample tightens probing target Z to max(z_min, cur_z - (scan_dist + max_overtravel))."""
     from cartographer.interfaces.printer import Sample
     from cartographer.probe.touch_mode import TouchMode, TouchModeConfiguration
 
@@ -297,9 +297,9 @@ def test_scan_relative_z_bound_passed_as_min_z(
     touch_mode.load_model("test_touch")
 
     assert touch_mode.perform_probe(gcmd=params) == 0.0
-    # cur_z (2.0) - (scan_dist (2.0) + 2.0) = -2.0 > z_min (-10.0)
+    # cur_z (2.0) - (scan_dist (2.0) + 0.5) = -0.5 > z_min (-10.0)
     assert all(
-        math.isclose(call.kwargs["min_z"], -2.0, abs_tol=1e-9) for call in toolhead.z_probing_move.call_args_list
+        math.isclose(call.kwargs["min_z"], -0.5, abs_tol=1e-9) for call in toolhead.z_probing_move.call_args_list
     )
 
 

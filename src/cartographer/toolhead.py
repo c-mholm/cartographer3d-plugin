@@ -80,6 +80,10 @@ class BacklashCompensatingToolhead(Toolhead):
         return self.toolhead.get_extruder_temperature()
 
     @override
+    def get_z_limits(self) -> tuple[float, float]:
+        return self.toolhead.get_z_limits()
+
+    @override
     def get_max_accel(self) -> float:
         return self.toolhead.get_max_accel()
 

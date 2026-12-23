@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import struct
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 import pytest
 
@@ -21,6 +21,7 @@ def _make_mcu(
     conv_ticks: int | None = 280096,
     clock_freq: float = 170_000_000.0,
     is_fileoutput: bool = False,
+    touch_guard: bool = True,
 ) -> tuple[CartographerMcu, MagicMock, MagicMock, MagicMock]:
     platform = mocker.MagicMock()
     platform.is_disconnected.return_value = False
@@ -35,6 +36,8 @@ def _make_mcu(
     }
     if touch_version >= 2:
         constants["CARTOGRAPHER_TOUCH_VERSION"] = touch_version
+        if touch_guard:
+            constants["CARTOGRAPHER_TOUCH_GUARD"] = 1
     if conv_ticks is not None:
         constants["CARTOGRAPHER_TOUCH_CONV_TICKS"] = conv_ticks
     platform.get_constants.return_value = constants
@@ -58,6 +61,10 @@ def _make_mcu(
     def clock_to_print_time(clock: int) -> float:
         return float(clock) / clock_freq
 
+    def print_time_to_clock(print_time: float) -> int:
+        return round(print_time * clock_freq)
+
+    platform.print_time_to_clock.side_effect = print_time_to_clock
     platform.lookup_query_command.side_effect = lookup_query
     platform.clock32_to_clock64.side_effect = clock32_to_clock64
     platform.clock_to_print_time.side_effect = clock_to_print_time
@@ -98,7 +105,7 @@ class TestTouchV2Mcu:
             "slope": 3200,
         }
 
-        _ = mcu.start_homing_touch(10.0, 500)
+        _ = mcu.start_homing_touch(10.0, 500, max_duration=2.0)
         trig_time = mcu.stop_homing(10.520)
 
         expected_backdate = 8.0 * (280096 / 170_000_000.0)
@@ -122,7 +129,7 @@ class TestTouchV2Mcu:
             "slope": 0,
         }
 
-        _ = mcu.start_homing_touch(10.0, 500)
+        _ = mcu.start_homing_touch(10.0, 500, max_duration=2.0)
         with pytest.raises(RuntimeError, match="Touch sensor fault"):
             _ = mcu.stop_homing(10.520)
 
@@ -138,7 +145,7 @@ class TestTouchV2Mcu:
             "slope": 3200,
         }
 
-        _ = mcu.start_homing_touch(10.0, 500)
+        _ = mcu.start_homing_touch(10.0, 500, max_duration=2.0)
         assert mcu.stop_homing(10.520) == 0.0
 
     def test_legacy_firmware_skips_touch_query(self, mocker: MockerFixture) -> None:
@@ -146,7 +153,7 @@ class TestTouchV2Mcu:
         assert mcu.get_touch_version() == 1
         dispatch.stop.return_value = 1
 
-        _ = mcu.start_homing_touch(10.0, 500)
+        _ = mcu.start_homing_touch(10.0, 500, max_duration=2.0)
         assert mcu.stop_homing(10.520) == 10.520
         touch_query.send.assert_not_called()
 
@@ -154,7 +161,7 @@ class TestTouchV2Mcu:
         mcu, _platform, dispatch, touch_query = _make_mcu(mocker, touch_version=2, is_fileoutput=True)
         dispatch.stop.return_value = 1
 
-        _ = mcu.start_homing_touch(10.0, 500)
+        _ = mcu.start_homing_touch(10.0, 500, max_duration=2.0)
         assert mcu.stop_homing(10.520) == 10.520
         touch_query.send.assert_not_called()
 
@@ -171,7 +178,123 @@ class TestTouchV2Mcu:
         home_calls = [
             call
             for call in platform.lookup_command.call_args_list
-            if call.args[0].startswith(("cartographer_set_threshold", "cartographer_home", "cartographer_stop_home"))
+            if call.args[0].startswith(
+                (
+                    "cartographer_set_threshold",
+                    "cartographer_home",
+                    "cartographer_stop_home",
+                    "cartographer_touch_guard",
+                )
+            )
         ]
-        assert len(home_calls) == 3
+        assert len(home_calls) == 4
         assert all(call.kwargs["cq"] == "dispatch_cq" for call in home_calls)
+
+    def test_guard_is_sent_before_home_with_wrapped_clocks(self, mocker: MockerFixture) -> None:
+        mcu, _platform, _dispatch, _touch_query = _make_mcu(mocker)
+        guard = mocker.spy(mcu.commands, "send_touch_guard")
+        home = mocker.spy(mcu.commands, "send_home")
+        order = mocker.Mock()
+        order.attach_mock(guard, "guard")
+        order.attach_mock(home, "home")
+
+        # 25 s at 170 MHz is just below the 32-bit wrap, 26 s is past it
+        _ = mcu.start_homing_touch(25.0, 500, max_duration=1.0)
+
+        assert [call[0] for call in order.mock_calls] == ["guard", "home"]
+        command = guard.call_args.args[0]
+        assert command.start_clock == 25 * 170_000_000
+        assert command.end_clock == (26 * 170_000_000) & 0xFFFFFFFF
+        assert command.end_clock < command.start_clock
+
+    @pytest.mark.parametrize("duration", [None, 0.0, -1.0, 8.1, float("nan")])
+    def test_touch_without_valid_limit_is_refused(self, mocker: MockerFixture, duration: float | None) -> None:
+        mcu, _platform, dispatch, _touch_query = _make_mcu(mocker)
+        with pytest.raises(RuntimeError, match="invalid travel time limit"):
+            _ = mcu.start_homing_touch(10.0, 500, max_duration=duration)
+        dispatch.start.assert_not_called()
+
+    def test_v2_firmware_without_guard_is_refused(self, mocker: MockerFixture) -> None:
+        mcu, _platform, dispatch, _touch_query = _make_mcu(mocker, touch_guard=False)
+        with pytest.raises(RuntimeError, match="no travel time limit"):
+            _ = mcu.start_homing_touch(10.0, 500, max_duration=2.0)
+        dispatch.start.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("fault", "message"), [(2, "time limit"), (3, "too noisy"), (4, "never confirmed"), (5, "valid time"), (9, "9")]
+    )
+    def test_guard_faults_are_reported(self, mocker: MockerFixture, fault: int, message: str) -> None:
+        mcu, _platform, dispatch, touch_query = _make_mcu(mocker)
+        dispatch.stop.return_value = 3
+        touch_query.send.return_value = {
+            "triggered": 0,
+            "fault": fault,
+            "fire_clock": 0,
+            "onset_ofs16": 0,
+            "noise": 0,
+            "slope": 0,
+        }
+        _ = mcu.start_homing_touch(10.0, 500, max_duration=2.0)
+        with pytest.raises(RuntimeError, match=message):
+            _ = mcu.stop_homing(10.520)
+
+    @pytest.mark.parametrize(
+        ("result", "message"),
+        [
+            ({"triggered": 0}, "did not detect contact"),
+            ({"fault": 2}, "time limit"),
+            ({"fire_clock": 5 * 170_000_000}, "outside the move"),
+        ],
+    )
+    def test_contradictory_endstop_hit_is_rejected(
+        self, mocker: MockerFixture, result: dict[str, int], message: str
+    ) -> None:
+        mcu, _platform, dispatch, touch_query = _make_mcu(mocker)
+        dispatch.stop.return_value = 1
+        good = {
+            "triggered": 1,
+            "fault": 0,
+            "fire_clock": int(10.5 * 170_000_000),
+            "onset_ofs16": 16,
+            "noise": 4,
+            "slope": 9,
+        }
+        touch_query.send.return_value = {**good, **result}
+        _ = mcu.start_homing_touch(10.0, 500, max_duration=2.0)
+        with pytest.raises(RuntimeError, match=message):
+            _ = mcu.stop_homing(10.520)
+
+    def test_failed_send_stops_the_dispatch(self, mocker: MockerFixture) -> None:
+        mcu, _platform, dispatch, _touch_query = _make_mcu(mocker)
+        _ = mocker.patch.object(mcu.commands, "send_home", side_effect=RuntimeError("send failed"))
+        with pytest.raises(RuntimeError, match="send failed"):
+            _ = mcu.start_homing_touch(10.0, 500, max_duration=2.0)
+        dispatch.stop.assert_called_once_with()
+
+    def test_collect_samples_waits_for_fresh_valid_conversions(self, mocker: MockerFixture) -> None:
+        mcu, platform, _dispatch, _touch_query = _make_mcu(mocker)
+        data_cb = platform.register_data_response.call_args.args[0]
+        reactor = platform.get_reactor.return_value
+
+        def deliver(time: float, count: int) -> None:
+            data_cb({"clock": round(time * 170_000_000), "data": count, "temp": 16000})
+            reactor.register_async_callback.call_args.args[0](0.0)
+
+        def wait_until(condition: Callable[[], bool], timeout: float, poll_interval: float) -> bool:
+            del timeout, poll_interval
+            deliver(4.9, 31_000_000)  # stale
+            deliver(5.1, 32_000_000 | 0x80000000)  # flagged by the LDC1612
+            assert not condition()
+            deliver(5.2, 32_000_001)
+            deliver(5.3, 32_000_002)
+            return condition()
+
+        _ = mocker.patch.object(mcu, "_scheduler", mocker.Mock(wait_until=wait_until))
+        samples = mcu.collect_samples(5.0, 2, timeout=1.0)
+        assert [s.raw_count for s in samples] == [32_000_001, 32_000_002]
+
+    def test_collect_samples_times_out(self, mocker: MockerFixture) -> None:
+        mcu, _platform, _dispatch, _touch_query = _make_mcu(mocker)
+        _ = mocker.patch.object(mcu, "_scheduler", mocker.Mock(wait_until=mocker.Mock(return_value=False)))
+        with pytest.raises(RuntimeError, match="No valid Cartographer samples"):
+            _ = mcu.collect_samples(5.0, 2, timeout=1.0)

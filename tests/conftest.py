@@ -47,6 +47,7 @@ def toolhead(mocker: MockerFixture) -> Toolhead:
         endstop.on_home_end(homing_state)
 
     mock.get_axis_limits = mocker.Mock(return_value=(0, 100))
+    mock.get_z_limits = mocker.Mock(return_value=(15.0, 350.0))
     mock.get_position = get_position
     mock.get_extruder_temperature = get_extruder_temperature
     mock.z_home_end = z_home_end
@@ -87,6 +88,7 @@ def mcu(mocker: MockerFixture, session: Session[Sample]) -> Mcu:
     mock = mocker.MagicMock(spec=Mcu, autospec=True, instance=True)
     mock.start_session = mocker.Mock(return_value=session)
     mock.get_touch_version = mocker.Mock(return_value=1)
+    mock.requires_touch_limit = mocker.Mock(return_value=False)
     mock.get_last_touch_info = mocker.Mock(return_value=None)
     mock.get_last_sample = mocker.Mock(return_value=None)
     return mock

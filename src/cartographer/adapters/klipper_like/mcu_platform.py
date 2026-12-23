@@ -138,6 +138,9 @@ class KlipperLikeMcuPlatform(ABC):
     def clock32_to_clock64(self, clock32: int) -> int:
         return self._host_mcu.clock32_to_clock64(clock32)
 
+    def print_time_to_clock(self, print_time: float) -> int:
+        return self._host_mcu.print_time_to_clock(print_time)
+
     def clock_to_print_time(self, clock64: int) -> float:
         return self._host_mcu.clock_to_print_time(clock64)
 

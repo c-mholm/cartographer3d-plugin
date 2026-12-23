@@ -35,7 +35,14 @@ logger = logging.getLogger(__name__)
 TOUCH_ACCEL = 100
 MAX_TOUCH_TEMPERATURE_EPSILON = 2
 _TOUCH_DECEL_MARGIN_MM = 0.02
-_TOUCH_TRAVEL_OVERFLOW_MM = 2.0
+# Height to touch from, within scan range
+_TOUCH_APPROACH_Z_MM = 3.0
+# Slack on the firmware time limit, for homing start delay and scheduling
+_TOUCH_TIME_MARGIN_S = 0.02
+# Fresh samples used to locate the bed before a touch, and how well they must agree
+_BED_SAMPLES = 8
+_BED_SAMPLES_TIMEOUT_S = 3.0
+_BED_SAMPLES_MAX_RANGE_MM = 0.1
 
 
 @dataclass(frozen=True)
@@ -54,6 +61,7 @@ class TouchModeConfiguration:
     retract_distance: float
     models: dict[str, TouchModelConfiguration]
     sample_range: float
+    max_overtravel: float
 
     @staticmethod
     def from_config(config: Configuration) -> TouchModeConfiguration:
@@ -70,6 +78,7 @@ class TouchModeConfiguration:
             lift_speed=config.general.lift_speed,
             retract_distance=config.touch.retract_distance,
             sample_range=config.touch.sample_range,
+            max_overtravel=config.touch.max_overtravel,
         )
 
 
@@ -229,6 +238,8 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
 
         self.boundaries: TouchBoundaries = TouchBoundaries.from_config(config)
         self.last_z_result: float | None = None
+        # Time limit for the touch move in progress, None outside of one
+        self._max_duration: float | None = None
 
     @override
     def get_status(self, eventtime: float) -> dict[str, object]:
@@ -258,7 +269,6 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         if self._toolhead.get_position().z < self._config.retract_distance:
             self._toolhead.move(z=self._config.retract_distance, speed=self._config.lift_speed)
         self._toolhead.wait_moves()
-
         self.last_z_result = self._run_probe(max_samples=max_samples, gcmd=gcmd)
         return self.last_z_result
 
@@ -288,14 +298,22 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         target_z = 0.0
 
         try:
-            # Wait for a single new sample
-            # This seems to help avoid triggering prior to move
-            time = self._toolhead.get_last_move_time()
-            with self._mcu.start_session(lambda sample: sample.time >= time):
-                pass
-
             z_min, _ = self._toolhead.get_axis_limits("z")
-            target_z = self._compute_probe_target_z(z_min=z_min, min_sample_time=time)
+            time = self._toolhead.get_last_move_time()
+            if self._mcu.requires_touch_limit():
+                self._verify_motion_profile(model.speed)
+                target_z = max(
+                    z_min,
+                    self._toolhead.get_position().z - self._measure_bed_distance(time) - self._config.max_overtravel,
+                )
+                travel = self._toolhead.get_position().z - target_z
+                self._max_duration = travel / model.speed + model.speed / TOUCH_ACCEL + _TOUCH_TIME_MARGIN_S
+            else:
+                # Wait for a single new sample
+                # This seems to help avoid triggering prior to move
+                with self._mcu.start_session(lambda sample: sample.time >= time):
+                    pass
+                target_z = self._compute_probe_target_z(z_min=z_min, min_sample_time=time)
 
             if target_z > z_min:
                 trigger_pos = self._toolhead.z_probing_move(self, speed=model.speed, gcmd=gcmd, min_z=target_z)
@@ -310,6 +328,7 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
                 raise RuntimeError(msg) from e
             raise
         finally:
+            self._max_duration = None
             self._toolhead.set_max_accel(max_accel, gcmd=gcmd)
 
         info = self._mcu.get_last_touch_info()
@@ -343,21 +362,67 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
 
         return trigger_pos - model.z_offset
 
+    def lower_to_touch_height(self) -> None:
+        """
+        Lower the nozzle until the scan model can see the bed.
+
+        This is an ordinary, unguarded move. Only call it when Z was really homed,
+        never inside force_home_z().
+        """
+        if not self._mcu.requires_touch_limit():
+            return
+        approach_z = max(_TOUCH_APPROACH_Z_MM, self._config.retract_distance)
+        if self._toolhead.get_position().z > approach_z:
+            self._toolhead.move(z=approach_z, speed=self._config.lift_speed)
+            self._toolhead.wait_moves()
+
     def _compute_probe_target_z(self, *, z_min: float, min_sample_time: float) -> float:
-        if self._scan_distance_fn is None:
+        scan_dist = self._estimate_bed_distance(min_sample_time)
+        if scan_dist is None:
             return z_min
+        cur_z = self._toolhead.get_position().z
+        return max(z_min, cur_z - (scan_dist + self._config.max_overtravel))
+
+    def _verify_motion_profile(self, speed: float) -> None:
+        """The time limit and deceleration guard assume the touch runs at `speed` and TOUCH_ACCEL."""
+        max_velocity, max_accel = self._toolhead.get_z_limits()
+        if max_velocity < speed or max_accel < TOUCH_ACCEL:
+            msg = (
+                f"Touch refused: needs max_z_velocity >= {speed:g} and max_z_accel >= {TOUCH_ACCEL:g}, "
+                f"got {max_velocity:g} and {max_accel:g}"
+            )
+            raise RuntimeError(msg)
+
+    def _measure_bed_distance(self, min_time: float) -> float:
+        """Measure the scan distance to the bed from fresh samples, or refuse to touch."""
+        samples = self._mcu.collect_samples(min_time, _BED_SAMPLES, timeout=_BED_SAMPLES_TIMEOUT_S)
+        distances = [self._scan_distance(sample) for sample in samples]
+        valid = [d for d in distances if d is not None]
+        if len(valid) < _BED_SAMPLES or len(valid) != len(distances):
+            msg = "Touch refused: no valid scan distance to limit the travel. Calibrate scan and start within its range"
+            raise RuntimeError(msg)
+        if compute_range(valid) > _BED_SAMPLES_MAX_RANGE_MM:
+            msg = f"Touch refused: scan distance is unstable (range {compute_range(valid):.3f} mm)"
+            raise RuntimeError(msg)
+        return float(np.median(valid))
+
+    def _estimate_bed_distance(self, min_sample_time: float) -> float | None:
         sample = self._mcu.get_last_sample()
         if sample is None or sample.time < min_sample_time:
-            return z_min
+            return None
+        return self._scan_distance(sample)
+
+    def _scan_distance(self, sample: Sample) -> float | None:
+        if self._scan_distance_fn is None:
+            return None
         try:
             scan_dist = self._scan_distance_fn(sample)
         except Exception:
-            logger.debug("Scan distance estimate failed; falling back to Z axis minimum", exc_info=True)
-            return z_min
+            logger.debug("Scan distance estimate failed", exc_info=True)
+            return None
         if scan_dist is None or not math.isfinite(scan_dist) or scan_dist < 0.0:
-            return z_min
-        cur_z = self._toolhead.get_position().z
-        return max(z_min, cur_z - (scan_dist + _TOUCH_TRAVEL_OVERFLOW_MM))
+            return None
+        return scan_dist
 
     @override
     def home_start(self, print_time: float) -> object:
@@ -380,7 +445,7 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         if nozzle_temperature > max_temp + MAX_TOUCH_TEMPERATURE_EPSILON:
             msg = f"Nozzle temperature must be below {max_temp:d}C, was {nozzle_temperature:.1f}C"
             raise RuntimeError(msg)
-        return self._mcu.start_homing_touch(print_time, model.threshold)
+        return self._mcu.start_homing_touch(print_time, model.threshold, max_duration=self._max_duration)
 
     @override
     def on_home_end(self, homing_state: HomingState) -> None:

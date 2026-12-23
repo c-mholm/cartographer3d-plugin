@@ -79,6 +79,8 @@ class TouchHomeMacro(Macro):
                 speed=self._travel_speed,
             )
             self._toolhead.wait_moves()
+            if z_was_homed:
+                self._probe.lower_to_touch_height()
 
             trigger_pos = self._probe.perform_probe(gcmd=params)
 

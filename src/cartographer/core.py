@@ -280,7 +280,14 @@ class PrinterCartographer:
                 [
                     self._register_macro(
                         "TOUCH_CALIBRATE",
-                        TouchCalibrateMacro(probe, self.mcu, toolhead, self.config, self.task_executor),
+                        TouchCalibrateMacro(
+                            probe,
+                            self.mcu,
+                            toolhead,
+                            self.config,
+                            self.task_executor,
+                            self._estimate_scan_distance,
+                        ),
                     ),
                     self._register_macro(
                         "TOUCH_MODEL",

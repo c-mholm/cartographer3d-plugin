@@ -25,6 +25,11 @@ class HomeCommand(NamedTuple):
     trigger_method: TriggerMethod
 
 
+class TouchGuardCommand(NamedTuple):
+    start_clock: int
+    end_clock: int
+
+
 class ThresholdCommand(NamedTuple):
     trigger: int
     untrigger: int
@@ -49,9 +54,10 @@ class CartographerCommands:
         self._set_threshold_command: CommandWrapper | None = None
         self._start_home_command: CommandWrapper | None = None
         self._stop_home_command: CommandWrapper | None = None
+        self._touch_guard_command: CommandWrapper | None = None
         self._query_touch_result_command: CommandQueryWrapper[TouchResult] | None = None
 
-    def initialize(self, *, supports_touch_result: bool = False) -> None:
+    def initialize(self, *, supports_touch_result: bool = False, supports_touch_guard: bool = False) -> None:
         cq = self._command_queue
         home_cq = self._home_queue
         self._stream_command = self._platform.lookup_command("cartographer_stream en=%u", cq=cq)
@@ -63,6 +69,11 @@ class CartographerCommands:
             cq=home_cq,
         )
         self._stop_home_command = self._platform.lookup_command("cartographer_stop_home", cq=home_cq)
+        self._touch_guard_command = (
+            self._platform.lookup_command("cartographer_touch_guard start_clock=%u end_clock=%u", cq=home_cq)
+            if supports_touch_guard
+            else None
+        )
         if supports_touch_result:
             self._query_touch_result_command = self._platform.lookup_query_command(
                 "cartographer_query_touch_result",
@@ -91,6 +102,11 @@ class CartographerCommands:
     def send_home(self, command: HomeCommand) -> None:
         cmd = self._ensure_initialized(self._start_home_command, "start home command")
         logger.debug("Sending home command %s", list(command))
+        cmd.send(list(command))
+
+    def send_touch_guard(self, command: TouchGuardCommand) -> None:
+        cmd = self._ensure_initialized(self._touch_guard_command, "touch guard command")
+        logger.debug("Sending touch guard command %s", list(command))
         cmd.send(list(command))
 
     def send_stop_home(self) -> None:

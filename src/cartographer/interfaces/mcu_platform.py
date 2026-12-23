@@ -149,6 +149,10 @@ class McuPlatform(Protocol):
         """Convert a 32-bit MCU clock to 64-bit."""
         ...
 
+    def print_time_to_clock(self, print_time: float) -> int:
+        """Convert a print time to a 64-bit MCU clock."""
+        ...
+
     def clock_to_print_time(self, clock64: int) -> float:
         """Convert a 64-bit MCU clock to print time."""
         ...
