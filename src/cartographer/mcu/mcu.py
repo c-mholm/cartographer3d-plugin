@@ -49,6 +49,7 @@ TOUCH_FAULTS = {
     3: "Touch aborted: signal too noisy to detect contact",
     4: "Touch aborted: possible contact was never confirmed",
     5: "Touch aborted: firmware did not receive a valid time limit",
+    6: "Touch aborted: homing was started twice",
 }
 # Longest touch window accepted by the firmware, with room for scheduling delay
 MAX_TOUCH_DURATION = 8.0
@@ -196,9 +197,8 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
         self._homing_method = TriggerMethod.TOUCH
         self._homing_start_time = print_time
         self._last_touch_info = None
-        completion = self.dispatch.start(print_time)
-
         try:
+            completion = self.dispatch.start(print_time)
             if guard is not None:
                 self.commands.send_touch_guard(guard)
             self.commands.send_home(
@@ -212,9 +212,17 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
             )
         except Exception:
             self._homing_method = None
-            _ = self.dispatch.stop()
+            self._abandon_homing()
             raise
         return completion
+
+    def _abandon_homing(self) -> None:
+        """Best effort cleanup on both sides when homing could not be started."""
+        for cleanup in (self.commands.send_stop_home, self.dispatch.stop):
+            try:
+                _ = cleanup()
+            except Exception:
+                logger.exception("Cleanup after failed homing start failed")
 
     def _create_touch_guard(self, print_time: float, max_duration: float | None) -> TouchGuardCommand | None:
         if not self.requires_touch_limit():
@@ -237,8 +245,10 @@ class CartographerMcu(Mcu, CartographerStreamMcu):
         self._homing_method = None
 
         self.dispatch.wait_end(home_end_time)
-        self.commands.send_stop_home()
-        result = self.dispatch.stop()
+        try:
+            self.commands.send_stop_home()
+        finally:
+            result = self.dispatch.stop()
         if result == MCU_trsync.REASON_COMMS_TIMEOUT:
             msg = "Communication timeout during homing"
             raise RuntimeError(msg)

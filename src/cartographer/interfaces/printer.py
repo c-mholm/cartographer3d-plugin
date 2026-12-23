@@ -243,7 +243,7 @@ class Toolhead(Protocol):
         ...
 
     def get_z_limits(self) -> tuple[float, float]:
-        """Get the kinematic (velocity, accel) limits of the Z axis, inf where there is none"""
+        """Get the kinematic (velocity, accel) limits of a Z move, 0 where unknown"""
         ...
 
     def set_max_accel(self, accel: float, *, gcmd: MacroParams) -> None:

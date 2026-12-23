@@ -298,3 +298,21 @@ class TestTouchV2Mcu:
         _ = mocker.patch.object(mcu, "_scheduler", mocker.Mock(wait_until=mocker.Mock(return_value=False)))
         with pytest.raises(RuntimeError, match="No valid Cartographer samples"):
             _ = mcu.collect_samples(5.0, 2, timeout=1.0)
+
+    @pytest.mark.parametrize("failing", ["send_touch_guard", "send_home"])
+    def test_failed_start_cleans_up_both_sides(self, mocker: MockerFixture, failing: str) -> None:
+        mcu, _platform, dispatch, _touch_query = _make_mcu(mocker)
+        _ = mocker.patch.object(mcu.commands, failing, side_effect=RuntimeError("send failed"))
+        stop = mocker.patch.object(mcu.commands, "send_stop_home", side_effect=RuntimeError("also failed"))
+        with pytest.raises(RuntimeError, match="send failed"):
+            _ = mcu.start_homing_touch(10.0, 500, max_duration=2.0)
+        stop.assert_called_once_with()
+        dispatch.stop.assert_called_once_with()
+
+    def test_dispatch_is_stopped_even_if_stop_home_fails(self, mocker: MockerFixture) -> None:
+        mcu, _platform, dispatch, _touch_query = _make_mcu(mocker)
+        _ = mcu.start_homing_touch(10.0, 500, max_duration=2.0)
+        _ = mocker.patch.object(mcu.commands, "send_stop_home", side_effect=RuntimeError("lost"))
+        with pytest.raises(RuntimeError, match="lost"):
+            _ = mcu.stop_homing(10.5)
+        dispatch.stop.assert_called_once_with()

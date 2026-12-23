@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Callable, cast
 import pytest
 
 from cartographer.interfaces.configuration import Configuration, TouchModelConfiguration
-from cartographer.interfaces.printer import Mcu, Position, Sample, TemperatureStatus, Toolhead
+from cartographer.interfaces.printer import Mcu, Position, Sample, TemperatureStatus, Toolhead, TouchSampleInfo
 from cartographer.macros.touch import TouchHomeMacro
 from cartographer.macros.touch.calibrate import CalibrationTouchMode
 from cartographer.probe.touch_mode import TouchMode, TouchModeConfiguration
@@ -62,8 +62,8 @@ def test_time_limit_matches_planned_travel(
 ) -> None:
     mode = make_mode(mcu, toolhead, config, lambda _s: 2.0)
     _ = mode.perform_probe(gcmd=params)
-    # 2.0 mm to the bed + 0.5 mm limit at 2 mm/s, plus ramps (0.02 s) and margin (0.02 s)
-    assert math.isclose(start_touch.call_args.kwargs["max_duration"], 1.29, abs_tol=1e-9)
+    # 2.0 mm to the bed + 0.5 mm limit at 2 mm/s, plus ramps (0.02 s) and margin (0.05 s)
+    assert math.isclose(start_touch.call_args.kwargs["max_duration"], 1.32, abs_tol=1e-9)
     # The limit is cleared afterwards, so a stray touch move cannot reuse it
     _ = mode.home_start(10.0)
     assert start_touch.call_args.kwargs["max_duration"] is None
@@ -133,7 +133,8 @@ def test_refuses_slower_z_axis_than_assumed(
 class FakeZ:
     """Tracks the commanded Z so that any descent is visible."""
 
-    def __init__(self, mocker: MockerFixture, toolhead: Toolhead, *, z: float, homed: bool) -> None:
+    def __init__(self, mocker: MockerFixture, mcu: Mcu, toolhead: Toolhead, *, z: float, homed: bool) -> None:
+        self.mcu = mcu
         self.z = z
         self.homed = homed
         self.bed = 0.0
@@ -163,8 +164,14 @@ class FakeZ:
     def clear(self) -> None:
         self.homed = False
 
-    def touch(self, *_args: object, **_kwargs: object) -> float:
-        """Guarded probing move that stops on the bed."""
+    def touch(self, endstop: TouchMode, *, speed: float, gcmd: MacroParams, min_z: float | None = None) -> float:
+        """Guarded probing move: needs an armed limit, and the bed must be within it."""
+        del gcmd
+        _ = endstop.home_start(10.0)
+        duration = cast("Mock", self.mcu.start_homing_touch).call_args.kwargs["max_duration"]
+        assert min_z is not None
+        assert self.z - self.bed <= duration * speed <= self.z - self.bed + 0.65
+        assert self.bed - 0.55 <= min_z <= self.bed
         self.z = self.bed
         return self.bed
 
@@ -173,36 +180,47 @@ def make_home_macro(mode: TouchMode, toolhead: Toolhead) -> TouchHomeMacro:
     return TouchHomeMacro(mode, toolhead, home_position=(50, 50), lift_speed=5, travel_speed=50, random_radius=0)
 
 
-@pytest.mark.parametrize("distance", [2.0, float("inf")])
-def test_touch_home_never_descends_unguarded_when_z_is_unhomed(
+def make_axis_mode(
+    mcu: Mcu, toolhead: Toolhead, config: Configuration, axis: FakeZ, *, scale: float = 1.0, scan_range: float = 5.5
+) -> TouchMode:
+    """Scan model that sees the real distance (times `scale`) within `scan_range`."""
+
+    def distance(_sample: Sample) -> float:
+        real = axis.z - axis.bed
+        return real * scale if real <= scan_range else math.inf
+
+    return make_mode(mcu, toolhead, config, distance)
+
+
+@pytest.mark.parametrize("homed", [False, True], ids=["forced_home", "stale_fake_home"])
+@pytest.mark.parametrize("gap", [1.0, 2.0, 3.0, 20.0])
+def test_touch_home_never_trusts_the_z_coordinate(
     mocker: MockerFixture,
     start_touch: Mock,
     mcu: Mcu,
     toolhead: Toolhead,
     config: Configuration,
     params: MacroParams,
-    distance: float,
+    homed: bool,
+    gap: float,
 ) -> None:
-    """force_home_z() claims Z=240 whatever the real height is, so no plain move may go down."""
-    axis = FakeZ(mocker, toolhead, z=0.0, homed=False)
-    # 250 mm axis: forced to 240, hopped to 242, with the bed really 2 mm away
-    axis.bed = 240.0
-    mode = make_mode(mcu, toolhead, config, lambda _s: distance if math.isinf(distance) else axis.z - axis.bed)
-    macro = make_home_macro(mode, toolhead)
-    probing = cast("Mock", toolhead.z_probing_move)
-    if math.isinf(distance):
-        with pytest.raises(RuntimeError, match="Touch refused"):
+    """Z can claim 240 mm with the bed right below, during calibration or after an aborted one."""
+    axis = FakeZ(mocker, mcu, toolhead, z=240.0, homed=homed)
+    axis.bed = 240.0 - gap
+    macro = make_home_macro(make_axis_mode(mcu, toolhead, config, axis), toolhead)
+    if gap > 5.5:
+        with pytest.raises(RuntimeError, match="cannot see the bed"):
             macro.run(params)
-        probing.assert_not_called()
+        start_touch.assert_not_called()
+        assert axis.descents == []
     else:
         macro.run(params)
-        assert probing.call_count >= 3
-        assert all(call.kwargs["min_z"] == 239.5 for call in probing.call_args_list)
-    assert axis.descents == []
-    del start_touch
+        assert start_touch.call_count >= 3
+        # Plain moves never go closer than touch height, FakeZ checks the guarded ones
+        assert all(end - axis.bed >= 2.99 for _, end in axis.descents)
 
 
-def test_touch_home_lowers_into_scan_range_when_z_is_homed(
+def test_scan_model_that_does_not_match_the_coil_is_refused(
     mocker: MockerFixture,
     start_touch: Mock,
     mcu: Mcu,
@@ -210,11 +228,55 @@ def test_touch_home_lowers_into_scan_range_when_z_is_homed(
     config: Configuration,
     params: MacroParams,
 ) -> None:
+    axis = FakeZ(mocker, mcu, toolhead, z=2.5, homed=True)
+    mode = make_axis_mode(mcu, toolhead, config, axis, scale=2.0)
+    with pytest.raises(RuntimeError, match="Recalibrate scan"):
+        _ = mode.perform_probe(gcmd=params)
+    start_touch.assert_not_called()
+    assert axis.z >= 1.5
+
+
+@pytest.mark.parametrize("overtravel", [float("nan"), float("inf"), -5.0, 50.0])
+def test_invalid_overtravel_is_refused(
+    start_touch: Mock,
+    mcu: Mcu,
+    toolhead: Toolhead,
+    config: Configuration,
+    params: MacroParams,
+    overtravel: float,
+) -> None:
+    mode = make_mode(mcu, toolhead, config, lambda _s: 2.0)
+    mode._config = replace(mode._config, max_overtravel=overtravel)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(RuntimeError, match="invalid travel limit"):
+        _ = mode.perform_probe(gcmd=params)
+    start_touch.assert_not_called()
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_failed_touch_releases_the_nozzle_only_when_position_is_known(
+    mocker: MockerFixture,
+    start_touch: Mock,
+    mcu: Mcu,
+    toolhead: Toolhead,
+    config: Configuration,
+    params: MacroParams,
+    answered: bool,
+) -> None:
     del start_touch
-    axis = FakeZ(mocker, toolhead, z=10.0, homed=True)
-    mode = make_mode(mcu, toolhead, config, lambda _s: axis.z - axis.bed if axis.z < 5 else float("inf"))
-    make_home_macro(mode, toolhead).run(params)
-    assert axis.descents[0] == (12.0, 3.0)
+    axis = FakeZ(mocker, mcu, toolhead, z=2.0, homed=True)
+    info = TouchSampleInfo(triggered=False, fault=True, onset_ofs16=0, noise=1, slope=1)
+    mcu.get_last_touch_info = mocker.Mock(return_value=info if answered else None)
+
+    def failed_touch(*_args: object, **_kwargs: object) -> float:
+        axis.z = -0.4
+        msg = "Touch aborted by the firmware time limit"
+        raise RuntimeError(msg)
+
+    toolhead.z_probing_move = mocker.Mock(side_effect=failed_touch)
+    mode = make_axis_mode(mcu, toolhead, config, axis)
+    with pytest.raises(RuntimeError, match="time limit"):
+        _ = mode.perform_probe(gcmd=params)
+    assert math.isclose(axis.z, 1.6 if answered else -0.4)
 
 
 def test_calibration_is_limited_and_never_moves_on_a_fake_home(
@@ -256,6 +318,6 @@ def test_calibration_uses_the_limit(
     _ = mode.collect_samples(1000, 1, gcmd=params)
     _ = mode.perform_touch_probe(gcmd=params)
     assert start_touch.call_count > 1
-    assert all(math.isclose(call.kwargs["max_duration"], 1.29) for call in start_touch.call_args_list)
+    assert all(math.isclose(call.kwargs["max_duration"], 1.32) for call in start_touch.call_args_list)
     probing = cast("Mock", toolhead.z_probing_move)
     assert all(math.isclose(call.kwargs["min_z"], -0.5) for call in probing.call_args_list)

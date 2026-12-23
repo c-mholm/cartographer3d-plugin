@@ -68,10 +68,12 @@ class TouchHomeMacro(Macro):
 
         with force_home_z(self._toolhead):
             pos = self._toolhead.get_position()
-            self._toolhead.move(
-                z=pos.z + Z_HOP,
-                speed=self._lift_speed,
-            )
+            # Stay within scan range when there is already clearance
+            if not z_was_homed or pos.z <= Z_HOP:
+                self._toolhead.move(
+                    z=pos.z + Z_HOP,
+                    speed=self._lift_speed,
+                )
             home_x, home_y = self._get_homing_position(p.random_radius)
             self._toolhead.move(
                 x=home_x,
@@ -79,8 +81,6 @@ class TouchHomeMacro(Macro):
                 speed=self._travel_speed,
             )
             self._toolhead.wait_moves()
-            if z_was_homed:
-                self._probe.lower_to_touch_height()
 
             trigger_pos = self._probe.perform_probe(gcmd=params)
 

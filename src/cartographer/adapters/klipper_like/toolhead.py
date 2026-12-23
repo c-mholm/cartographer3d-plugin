@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import inspect
 import logging
-import math
 from abc import ABC
 from typing import TYPE_CHECKING, Callable, cast, final
 
@@ -99,9 +98,10 @@ class KlipperLikeToolhead(Toolhead, ABC):
     @override
     def get_z_limits(self) -> tuple[float, float]:
         kinematics = self.toolhead.get_kinematics()
-        velocity = float(getattr(kinematics, "max_z_velocity", math.inf))
-        accel = float(getattr(kinematics, "max_z_accel", math.inf))
-        return velocity, accel
+        # A limit that cannot be read is reported as 0, so callers do not assume it is high enough
+        velocity = float(getattr(kinematics, "max_z_velocity", 0.0))
+        accel = float(getattr(kinematics, "max_z_accel", 0.0))
+        return min(velocity, float(getattr(self.toolhead, "max_velocity", 0.0))), accel
 
     @override
     def is_homed(self, axis: HomingAxis) -> bool:
