@@ -10,9 +10,11 @@ import pytest
 
 from cartographer.interfaces.configuration import Configuration, TouchModelConfiguration
 from cartographer.interfaces.printer import Mcu, Position, Sample, TemperatureStatus, Toolhead, TouchSampleInfo
-from cartographer.macros.touch import TouchHomeMacro
+from cartographer.macros.axis_twist_compensation import AxisTwistCompensationMacro
+from cartographer.macros.touch import TouchHomeMacro, TouchProbeMacro
 from cartographer.macros.touch.calibrate import CalibrationTouchMode
 from cartographer.probe.touch_mode import TouchMode, TouchModeConfiguration
+from tests.mocks.params import MockParams
 
 if TYPE_CHECKING:
     from unittest.mock import Mock
@@ -267,7 +269,8 @@ def test_failed_touch_releases_the_nozzle_only_when_position_is_known(
     info = TouchSampleInfo(triggered=False, fault=True, onset_ofs16=0, noise=1, slope=1)
     mcu.get_last_touch_info = mocker.Mock(return_value=info if answered else None)
 
-    def failed_touch(*_args: object, **_kwargs: object) -> float:
+    def failed_touch(endstop: TouchMode, **_kwargs: object) -> float:
+        _ = endstop.home_start(10.0)
         axis.z = -0.4
         msg = "Touch aborted by the firmware time limit"
         raise RuntimeError(msg)
@@ -321,3 +324,56 @@ def test_calibration_uses_the_limit(
     assert all(math.isclose(call.kwargs["max_duration"], 1.32) for call in start_touch.call_args_list)
     probing = cast("Mock", toolhead.z_probing_move)
     assert all(math.isclose(call.kwargs["min_z"], -0.5) for call in probing.call_args_list)
+
+
+def test_refused_attempt_does_not_lift_on_an_old_result(
+    mocker: MockerFixture,
+    start_touch: Mock,
+    mcu: Mcu,
+    toolhead: Toolhead,
+    config: Configuration,
+    params: MacroParams,
+) -> None:
+    axis = FakeZ(mocker, mcu, toolhead, z=2.0, homed=True)
+    mcu.get_last_touch_info = mocker.Mock(
+        return_value=TouchSampleInfo(triggered=True, fault=False, onset_ofs16=0, noise=1, slope=1)
+    )
+    mode = make_axis_mode(mcu, toolhead, config, axis)
+    _ = mode.perform_probe(gcmd=params)
+    before = axis.z, start_touch.call_count
+    toolhead.get_z_limits = mocker.Mock(return_value=(1.0, 350.0))
+    with pytest.raises(RuntimeError, match="max_z_accel"):
+        _ = mode.perform_probe(gcmd=params)
+    assert (axis.z, start_touch.call_count) == before
+
+
+def test_single_touch_makes_one_contact_and_keeps_nothing(
+    mocker: MockerFixture,
+    start_touch: Mock,
+    mcu: Mcu,
+    toolhead: Toolhead,
+    config: Configuration,
+) -> None:
+    axis = FakeZ(mocker, mcu, toolhead, z=3.0, homed=True)
+    mode = make_axis_mode(mcu, toolhead, config, axis)
+    macro = TouchProbeMacro(mode, toolhead, max_samples=10)
+    single = MockParams()
+    single.params = {"SINGLE": "1"}
+    macro.run(single)
+    start_touch.assert_called_once()
+    assert mode.last_z_result is None
+    assert macro.last_trigger_position is None
+    assert axis.z == 2.0
+
+
+def test_axis_twist_never_moves_down_to_reach_move_height(
+    mocker: MockerFixture, mcu: Mcu, toolhead: Toolhead, config: Configuration
+) -> None:
+    """The coordinate may claim 240 mm, so going to an absolute 5 mm could hit the bed."""
+    axis = FakeZ(mocker, mcu, toolhead, z=240.0, homed=True)
+    macro = AxisTwistCompensationMacro(mocker.Mock(), toolhead, mocker.Mock(move_height=5.0, speed=50.0), config)
+    macro._move_nozzle_to("x", 50.0, 50.0)  # pyright: ignore[reportPrivateUsage]
+    assert axis.descents == []
+    axis.z = 2.0
+    macro._move_nozzle_to("x", 50.0, 50.0)  # pyright: ignore[reportPrivateUsage]
+    assert axis.z == 5.0

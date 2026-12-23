@@ -216,7 +216,9 @@ class AxisTwistCompensationMacro(Macro):
         )
 
     def _move_nozzle_to(self, axis: Literal["x", "y"], position: float, line_pos: float) -> None:
-        self.toolhead.move(z=self.adapter.move_height, speed=self.adapter.speed)
+        # Only ever up: the touch finds its own way down from a measured distance
+        height = max(self.toolhead.get_position().z, self.adapter.move_height)
+        self.toolhead.move(z=height, speed=self.adapter.speed)
         if axis == "x":
             self.toolhead.move(x=position, y=line_pos, speed=self.adapter.speed)
         else:

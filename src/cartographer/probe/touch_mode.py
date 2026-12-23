@@ -242,6 +242,8 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         self.last_z_result: float | None = None
         # Time limit for the touch move in progress, None outside of one
         self._max_duration: float | None = None
+        # Whether the current attempt got as far as starting the touch move
+        self._touch_started: bool = False
 
     @override
     def get_status(self, eventtime: float) -> dict[str, object]:
@@ -274,6 +276,13 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         self.last_z_result = self._run_probe(max_samples=max_samples, gcmd=gcmd)
         return self.last_z_result
 
+    def perform_single_touch(self, *, gcmd: MacroParams) -> float:
+        """Touch exactly once, with every check of a normal touch, and keep no result."""
+        if not self._toolhead.is_homed("z"):
+            msg = "Z axis must be homed before probing"
+            raise RuntimeError(msg)
+        return self._perform_single_probe(gcmd=gcmd)
+
     def _run_probe(self, max_samples: int | None = None, *, gcmd: MacroParams) -> float:
         model = self.get_model()
         samples = model.samples
@@ -298,6 +307,7 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         self._toolhead.set_max_accel(TOUCH_ACCEL, gcmd=gcmd)
         z_min = 0.0
         target_z = 0.0
+        self._touch_started = False
 
         try:
             z_min, _ = self._toolhead.get_axis_limits("z")
@@ -370,7 +380,8 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         The Z coordinate is never trusted, it can be made up while calibrating.
         Every step is based on a measurement, and must change that measurement by
         about as much as the nozzle moved. That catches a scan model that does not
-        belong to this coil.
+        belong to this coil, but not a constant error: the travel limit is only as
+        accurate as the scan calibration.
         """
         distance = self._measure_bed_distance(self._toolhead.get_last_move_time())
         while distance > _TOUCH_HEIGHT_MM + _BED_SAMPLES_MAX_RANGE_MM:
@@ -447,7 +458,9 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         Only when the probe answered after the move: then communication works and
         Klipper has the real halt position. Otherwise the position is not known.
         """
-        if not self._mcu.requires_touch_limit() or self._mcu.get_last_touch_info() is None:
+        if not self._mcu.requires_touch_limit() or not self._touch_started:
+            return
+        if self._mcu.get_last_touch_info() is None:
             return
         try:
             z = self._toolhead.get_position().z
@@ -488,6 +501,7 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         if nozzle_temperature > max_temp + MAX_TOUCH_TEMPERATURE_EPSILON:
             msg = f"Nozzle temperature must be below {max_temp:d}C, was {nozzle_temperature:.1f}C"
             raise RuntimeError(msg)
+        self._touch_started = True
         return self._mcu.start_homing_touch(print_time, model.threshold, max_duration=self._max_duration)
 
     @override
