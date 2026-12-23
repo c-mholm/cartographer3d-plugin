@@ -501,8 +501,9 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
         if nozzle_temperature > max_temp + MAX_TOUCH_TEMPERATURE_EPSILON:
             msg = f"Nozzle temperature must be below {max_temp:d}C, was {nozzle_temperature:.1f}C"
             raise RuntimeError(msg)
+        completion = self._mcu.start_homing_touch(print_time, model.threshold, max_duration=self._max_duration)
         self._touch_started = True
-        return self._mcu.start_homing_touch(print_time, model.threshold, max_duration=self._max_duration)
+        return completion
 
     @override
     def on_home_end(self, homing_state: HomingState) -> None:

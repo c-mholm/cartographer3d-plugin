@@ -345,6 +345,12 @@ def test_refused_attempt_does_not_lift_on_an_old_result(
     with pytest.raises(RuntimeError, match="max_z_accel"):
         _ = mode.perform_probe(gcmd=params)
     assert (axis.z, start_touch.call_count) == before
+    # Nor when the touch move could not be started
+    toolhead.get_z_limits = mocker.Mock(return_value=(15.0, 350.0))
+    start_touch.side_effect = RuntimeError("send failed")
+    with pytest.raises(RuntimeError, match="send failed"):
+        _ = mode.perform_probe(gcmd=params)
+    assert axis.z == before[0]
 
 
 def test_single_touch_makes_one_contact_and_keeps_nothing(
