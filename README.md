@@ -18,6 +18,8 @@ Added here:
 - With touch v2 firmware, Touch is refused if the firmware lacks the matching guard. Older official firmware runs without these limits.
 - `CARTOGRAPHER_TOUCH_PROBE SINGLE=1 THRESHOLD=500` makes exactly one touch, also before the first touch calibration.
 
+The changes in this fork were written with Claude (Anthropic) and safety-reviewed by OpenAI Codex (gpt-6.3-astra).
+
 License: GPL-3.0, see [LICENSE](LICENSE). The original README follows.
 
 ---
