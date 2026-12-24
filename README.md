@@ -1,3 +1,27 @@
+# Cartographer3D plugin, `trident-touch` branch
+
+> [!WARNING]
+> **Experimental, unofficial fork. Not supported by Cartographer3D.**
+> Tested on one printer only: a Voron Trident with a **Cartographer V4 on CAN (1 Mbit)**.
+> The V3 and USB builds have not been tested. A probe firmware fault can drive the nozzle into the bed.
+> Use it at your own risk, and keep a hand on the power switch for the first touches.
+
+**Use it only together with the matching firmware: [MCU-Firmware---Based-on-Klipper, `trident-touch`](https://github.com/c-mholm/MCU-Firmware---Based-on-Klipper/tree/trident-touch).**
+
+Based on [Cartographer3D/cartographer3d-plugin](https://github.com/Cartographer3D/cartographer3d-plugin) (after 1.12.0b2)
+and [Jacob10383's](https://github.com/Jacob10383) plugin work for the adaptive touch detector.
+
+Added here:
+
+- Touch may travel at most 0.5 mm below the bed position measured by Scan.
+- The approach uses the measured scan distance, never the Z coordinate alone. Touch must therefore start within scan range, about 3 mm above the bed.
+- With touch v2 firmware, Touch is refused if the firmware lacks the matching guard. Older official firmware runs without these limits.
+- `CARTOGRAPHER_TOUCH_PROBE SINGLE=1 THRESHOLD=500` makes exactly one touch, also before the first touch calibration.
+
+License: GPL-3.0, see [LICENSE](LICENSE). The original README follows.
+
+---
+
 # Cartographer3D Plugin
 
 ![PyPI - License](https://img.shields.io/pypi/l/cartographer3d-plugin)
