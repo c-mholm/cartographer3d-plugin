@@ -318,12 +318,15 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
 
         max_accel = self._toolhead.get_max_accel()
         self._toolhead.set_max_accel(TOUCH_ACCEL, gcmd=gcmd)
+        axis_min = 0.0
         z_min = 0.0
         target_z = 0.0
         self._touch_started = False
 
         try:
-            z_min, _ = self._toolhead.get_axis_limits("z")
+            axis_min, _ = self._toolhead.get_axis_limits("z")
+            # A positive offset puts Z0 below the contact point. Keep the lowest position where it was.
+            z_min = axis_min + max(0.0, model.z_offset)
             if self._mcu.requires_touch_limit():
                 self._verify_motion_profile(model.speed)
                 self._verify_touch_position()
@@ -338,7 +341,7 @@ class TouchMode(TouchModelSelectorMixin, ProbeMode, Endstop):
                     pass
                 target_z = self._compute_probe_target_z(z_min=z_min, min_sample_time=time)
 
-            if target_z > z_min:
+            if target_z > axis_min:
                 trigger_pos = self._toolhead.z_probing_move(self, speed=model.speed, gcmd=gcmd, min_z=target_z)
             else:
                 trigger_pos = self._toolhead.z_probing_move(self, speed=model.speed, gcmd=gcmd)

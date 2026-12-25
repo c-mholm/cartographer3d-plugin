@@ -50,9 +50,13 @@ def start_touch(mocker: MockerFixture, mcu: Mcu, toolhead: Toolhead) -> Mock:
 
 
 def make_mode(
-    mcu: Mcu, toolhead: Toolhead, config: Configuration, distance: Callable[[Sample], float | None] | None
+    mcu: Mcu,
+    toolhead: Toolhead,
+    config: Configuration,
+    distance: Callable[[Sample], float | None] | None,
+    z_offset: float = 0,
 ) -> TouchMode:
-    model = TouchModelConfiguration(name="t", speed=2, threshold=1000, z_offset=0)
+    model = TouchModelConfiguration(name="t", speed=2, threshold=1000, z_offset=z_offset)
     mode_config = replace(TouchModeConfiguration.from_config(config), models={"t": model})
     mode = TouchMode(mcu, toolhead, mode_config, scan_distance_fn=distance)
     mode.load_model("t")
@@ -393,3 +397,60 @@ def test_axis_twist_never_moves_down_to_reach_move_height(
     axis.z = 2.0
     macro._move_nozzle_to("x", 50.0, 50.0)  # pyright: ignore[reportPrivateUsage]
     assert axis.z == 5.0
+
+
+@pytest.mark.parametrize("z_offset", [-0.05, 0.0, 0.025, 0.1])
+def test_z_offset_does_not_change_travel_or_time_limit(
+    mocker: MockerFixture,
+    start_touch: Mock,
+    mcu: Mcu,
+    toolhead: Toolhead,
+    config: Configuration,
+    params: MacroParams,
+    z_offset: float,
+) -> None:
+    probing = mocker.spy(toolhead, "z_probing_move")
+    mode = make_mode(mcu, toolhead, config, lambda _s: 2.0, z_offset)
+    assert mode.perform_probe(gcmd=params) == pytest.approx(-z_offset)
+    assert all(math.isclose(call.kwargs["min_z"], -0.5) for call in probing.call_args_list)
+    assert math.isclose(start_touch.call_args.kwargs["max_duration"], 1.32, abs_tol=1e-9)
+
+
+@pytest.mark.parametrize(("z_offset", "min_z"), [(-0.05, None), (0.0, None), (0.025, -2.475)])
+def test_positive_offset_does_not_lower_the_floor_on_old_firmware(
+    mocker: MockerFixture,
+    mcu: Mcu,
+    toolhead: Toolhead,
+    config: Configuration,
+    params: MacroParams,
+    z_offset: float,
+    min_z: float | None,
+) -> None:
+    toolhead.get_axis_limits = mocker.Mock(return_value=(-2.5, 250.0))
+    toolhead.get_position = mocker.Mock(return_value=Position(50, 50, 2.0))
+    probing = mocker.Mock(return_value=0.0)
+    toolhead.z_probing_move = probing
+    mode = make_mode(mcu, toolhead, config, None, z_offset)
+    _ = mode.perform_probe(gcmd=params)
+    assert all(
+        call.kwargs.get("min_z") == (None if min_z is None else pytest.approx(min_z)) for call in probing.call_args_list
+    )
+
+
+def test_probe_after_home_does_not_see_the_offset(
+    mocker: MockerFixture, start_touch: Mock, mcu: Mcu, toolhead: Toolhead, config: Configuration, params: MacroParams
+) -> None:
+    """Touch home puts contact at the offset, so a later touch on the same spot must read 0."""
+    mode = make_mode(mcu, toolhead, config, lambda _s: 2.0, 0.025)
+    set_z = mocker.patch.object(toolhead, "set_z_position")
+    TouchHomeMacro(mode, toolhead, home_position=(50, 50), lift_speed=5, travel_speed=50, random_radius=0).run(params)
+    # Contact at 0.0 in the old frame, toolhead at 2.0: the shift is +0.025
+    assert set_z.call_args.args[0] == pytest.approx(2.025)
+
+    def contact(endstop: TouchMode, **_kwargs: object) -> float:
+        _ = endstop.home_start(10.0)
+        return 0.025
+
+    toolhead.z_probing_move = mocker.Mock(side_effect=contact)
+    assert mode.perform_probe(gcmd=params) == pytest.approx(0.0)
+    start_touch.assert_called()

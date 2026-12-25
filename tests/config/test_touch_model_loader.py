@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast
 
+import pytest
+
 from cartographer.adapters.klipper.configuration import parse_touch_model_with_defaults
 from cartographer.config.fields import parse
 from cartographer.interfaces.configuration import TouchConfig
@@ -41,8 +43,11 @@ class _FakeSection:
         maxval: float | None = None,
         note_valid: bool = True,
     ) -> object:
-        _ = (minval, maxval, note_valid)
+        _ = (minval, note_valid)
         val = self._values.get(key, default)
+        if maxval is not None and isinstance(val, (int, float)) and val > maxval:
+            msg = f"{key} must have maximum of {maxval}"
+            raise ValueError(msg)
         return float(val) if isinstance(val, (int, float, str)) else default
 
     def getboolean(self, key: str, default: object = None) -> object:
@@ -118,3 +123,15 @@ def test_explicit_model_fields_override_globals() -> None:
     )
     assert result.samples == 5
     assert abs(result.sample_range - 0.012) < 1e-9
+
+
+def test_z_offset_limit() -> None:
+    """Z0 may be placed at most 0.1 mm below the contact point."""
+
+    def load(z_offset: float) -> float:
+        section = _model_section("m", {"z_offset": z_offset})
+        return parse_touch_model_with_defaults(section, global_samples=3, global_sample_range=0.010).z_offset
+
+    assert load(0.1) == 0.1
+    with pytest.raises(ValueError, match="maximum"):
+        _ = load(0.101)
