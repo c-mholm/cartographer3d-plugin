@@ -1,5 +1,9 @@
 # Cartographer3D plugin, `trident-touch` branch
 
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+![Status: experimental](https://img.shields.io/badge/status-experimental-orange)
+![Based on 1.12.0b2](https://img.shields.io/badge/based%20on-1.12.0b2-lightgrey)
+
 > [!WARNING]
 > **Experimental, unofficial fork. Not supported by Cartographer3D.**
 > Tested on one printer only: a Voron Trident with a **Cartographer V4 on CAN (1 Mbit)**.
@@ -29,11 +33,6 @@ License: GPL-3.0, see [LICENSE](LICENSE). The original README follows.
 ---
 
 # Cartographer3D Plugin
-
-![PyPI - License](https://img.shields.io/pypi/l/cartographer3d-plugin)
-![PyPI - Version](https://img.shields.io/pypi/v/cartographer3d-plugin)
-![PyPI - Downloads](https://img.shields.io/pypi/dm/cartographer3d-plugin)
-![GitHub known bugs](https://img.shields.io/github/issues-search/Cartographer3D/cartographer3d-plugin?query=is%3Aissue%20is%3Aopen%20type%3ABug&label=known%20bugs)
 
 The official Cartographer3D plugin.
 
