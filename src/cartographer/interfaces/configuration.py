@@ -318,13 +318,17 @@ class ScanModelConfiguration:
     )
 
 
+MAX_TOUCH_Z_OFFSET = 0.1
+"""How far below the contact point Z0 may be placed, in mm. A textured plate needs a few hundredths."""
+
+
 @dataclass(frozen=True)
 class TouchModelConfiguration:
     config_section_key: ClassVar[str] = "cartographer touch_model <name>"
 
     name: str = option(parse_fn=_parse_model_name)
     speed: float = option(min=1)
-    z_offset: float = option(max=0)
+    z_offset: float = option(max=MAX_TOUCH_Z_OFFSET)
     threshold: int = option(default=100)
     samples: int = option(default=3, min=3)
     sample_range: float = option(default=0.010, min=0.001, max=0.015)

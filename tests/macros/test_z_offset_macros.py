@@ -147,6 +147,10 @@ def test_z_offset_apply_touch_nozzle_raised(
     assert config.touch.models["default"].z_offset == -0.4
 
 
+@pytest.mark.parametrize(
+    ("start", "adjust", "expected"),
+    [(-0.05, -0.075, 0.025), (0.025, 0.01, 0.015), (0.0, -0.1, 0.1), (-0.2, -0.4, 0.1), (0.09, -0.02, 0.1)],
+)
 def test_z_offset_apply_touch_nozzle_lowered(
     caplog: LogCaptureFixture,
     probe: Probe,
@@ -154,26 +158,27 @@ def test_z_offset_apply_touch_nozzle_lowered(
     config: Configuration,
     params: MacroParams,
     calibrated_touch: TouchMode,
+    start: float,
+    adjust: float,
+    expected: float,
 ):
-    """Test Z_OFFSET_APPLY_PROBE with touch mode when nozzle is lowered 0.4mm."""
+    """Test Z_OFFSET_APPLY_PROBE with touch mode may place Z0 below the contact, up to the limit."""
     from cartographer.macros.probe import ZOffsetApplyProbeMacro
 
-    # Setup: touch z-offset is -0.2, TOUCH_HOME was run, nozzle was lowered 0.4mm
-    config.save_touch_model(replace(config.touch.models["default"], z_offset=-0.2))
+    config.save_touch_model(replace(config.touch.models["default"], z_offset=start))
     calibrated_touch.load_model("default")
     touch_home_macro = TouchHomeMacro(
         calibrated_touch, toolhead, home_position=(10, 10), lift_speed=5, travel_speed=50, random_radius=0
     )
     touch_home_macro.run(params)
-    toolhead.get_gcode_z_offset = lambda: -0.4
+    toolhead.get_gcode_z_offset = lambda: adjust
 
     # Execute
     macro = ZOffsetApplyProbeMacro(probe, toolhead, config)
     with caplog.at_level(logging.INFO):
         macro.run(params)
 
-    # Verify: should set touch z-offset to 0
-    assert config.touch.models["default"].z_offset == 0
+    assert config.touch.models["default"].z_offset == pytest.approx(expected)
 
 
 def test_z_offset_apply_touch_after_scan(

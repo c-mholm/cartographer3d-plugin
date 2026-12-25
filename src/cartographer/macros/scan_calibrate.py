@@ -74,6 +74,9 @@ class ScanCalibrateMacro(Macro):
 
     def _run_touch(self, name: str, *, gcmd: MacroParams) -> None:
         trigger_pos = self._probe.perform_touch(gcmd=gcmd)
+        # A positive offset puts Z0 below the contact point. Calibrate scan from the contact itself,
+        # so the nozzle keeps its clearance at the lowest point of the measurement.
+        trigger_pos += max(0.0, self._probe.touch.get_model().z_offset)
         pos = self._toolhead.get_position()
         self._toolhead.set_z_position(pos.z - trigger_pos)
 

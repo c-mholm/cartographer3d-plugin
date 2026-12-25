@@ -18,6 +18,7 @@ Added here:
 - The approach uses the measured scan distance, never the Z coordinate alone. Touch must therefore start within scan range, about 3 mm above the bed.
 - With touch v2 firmware, Touch is refused if the firmware lacks the matching guard. Older official firmware runs without these limits.
 - `CARTOGRAPHER_TOUCH_PROBE SINGLE=1 THRESHOLD=500` makes exactly one touch, also before the first touch calibration.
+- `Z_OFFSET_APPLY_PROBE` can save a Touch `z_offset` up to +0.1 mm (upstream stops at 0), for textured plates that need the nozzle slightly below the contact point. Going back to the official plugin requires a value of 0 or below.
 
 Works with [klipper-mesh-correction](https://github.com/c-mholm/klipper-mesh-correction), which uses Touch to correct the scan mesh. It is optional and also works with the official firmware.
 

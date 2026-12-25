@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, final
 import numpy as np
 from typing_extensions import override
 
-from cartographer.interfaces.configuration import GeneralConfig
+from cartographer.interfaces.configuration import MAX_TOUCH_Z_OFFSET, GeneralConfig
 from cartographer.interfaces.printer import Macro, MacroParams, Position
 from cartographer.macros.fields import config_ref, param, parse
 
@@ -160,11 +160,14 @@ class ZOffsetApplyProbeMacro(Macro):
         model = self._probe.touch.get_model()
         new_offset = model.z_offset - additional_offset
 
-        if new_offset > 0:
+        if new_offset > MAX_TOUCH_Z_OFFSET:
             logger.warning(
-                "Cannot set a positive z-offset (%.3f) for %s in touch mode, offset set to 0.", new_offset, model.name
+                "Touch z-offset %.3f for %s is above the limit, offset set to %.3f.",
+                new_offset,
+                model.name,
+                MAX_TOUCH_Z_OFFSET,
             )
-            new_offset = 0
+            new_offset = MAX_TOUCH_Z_OFFSET
 
         self._config.save_touch_model(replace(model.config, z_offset=new_offset))
         self._log_offset_update("touch", model.name, new_offset)

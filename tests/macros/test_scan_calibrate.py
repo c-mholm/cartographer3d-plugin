@@ -24,6 +24,7 @@ def test_touch_calibration_preserves_command(
     params = MockParams()
     params.params["METHOD"] = "touch"
     probe.touch.perform_probe = mocker.Mock(return_value=0.5)
+    probe.touch.get_model = mocker.Mock(return_value=mocker.Mock(z_offset=0.0))
     macro = ScanCalibrateMacro(probe, toolhead, config)
     calibrate = mocker.patch.object(macro, "_calibrate")
 
@@ -61,3 +62,30 @@ def test_manual_calibration_forwards_initiating_command_and_accepts_completion(
         clear_homing.assert_not_called()
         assert set_z.call_args.args == (0.1,)
         calibrate.assert_called_once_with("custom")
+
+
+@pytest.mark.parametrize(
+    ("z_offset", "expected_z"),
+    # The touch result is contact - z_offset. Contact is at z=1.0 and the toolhead at z=3.0.
+    [(0.0, 2.0), (0.025, 2.0), (0.1, 2.0), (-0.05, 1.95)],
+)
+def test_touch_calibration_never_puts_zero_below_contact(
+    mocker: MockerFixture,
+    toolhead: Toolhead,
+    config: Configuration,
+    probe: Probe,
+    z_offset: float,
+    expected_z: float,
+) -> None:
+    params = MockParams()
+    params.params["METHOD"] = "touch"
+    toolhead.get_position = lambda: Position(10, 10, 3.0)
+    probe.touch.perform_probe = mocker.Mock(return_value=1.0 - z_offset)
+    probe.touch.get_model = mocker.Mock(return_value=mocker.Mock(z_offset=z_offset))
+    macro = ScanCalibrateMacro(probe, toolhead, config)
+    mocker.patch.object(macro, "_calibrate")
+    set_z = mocker.patch.object(toolhead, "set_z_position")
+
+    macro.run(params)
+
+    set_z.assert_called_once_with(pytest.approx(expected_z))
