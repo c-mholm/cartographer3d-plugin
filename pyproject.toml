@@ -60,6 +60,8 @@ source = "vcs"
 # TestPyPi does not support local version identifiers
 # https://github.com/ofek/hatch-vcs/issues/43
 raw-options.local_scheme = "no-local-version"
+# Ignore this fork's own release tags, only upstream v* tags are valid versions
+raw-options.git_describe_command = "git describe --dirty --tags --long --match v*"
 
 [tool.hatch.build.hooks.vcs]
 version-file = "src/cartographer/__version__.py"
